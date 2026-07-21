@@ -13,6 +13,14 @@ def load_pickle(filepath):
         print(f"Could not find the file at {filepath}. Please verify the path.")
         raise
 
+def save_pickle(payload, filepath):
+    """Saves a payload as a standard, Python-compatible pickle file."""
+    with open(filepath, 'wb') as f:
+        # Protocol 4 matches the original artifact and is readable by
+        # Python 3.4+ environments.
+        pickle.dump(payload, f, protocol=4)
+    print(f"Artifact successfully saved to: {filepath}")
+
 def prepare_data(df, target_prefix='target__', id_col='user_id'):
     print(f"DataFrame columns: {df.columns.tolist()}")
     target_cols = [c for c in df.columns if c.lower().startswith(target_prefix.lower())]

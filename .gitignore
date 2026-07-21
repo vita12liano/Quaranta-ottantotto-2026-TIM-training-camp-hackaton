@@ -1,0 +1,12 @@
+.DS_Store
+
+__pycache__/
+*.py[cod]
+
+hackathon-tim-env/
+.venv/
+venv/
+
+submissions/
+validation_ids.csv
+baseline_metrics.json

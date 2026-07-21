@@ -13,7 +13,7 @@ import math
 from utils import functions as uf
 from utils import metrics as um
 from utils.model import DynamicMLP
-from utils import gradientascent as ga
+from utils import ssd
 
 folder_path = './data/'
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -26,7 +26,7 @@ random_seed = 42
 validation_fraction = 0.10
 id_col = "user_id"
 
-submission_folder_name = "Quaranta-ottantotto_V2"
+submission_folder_name = "Quaranta-ottantotto_V5"
 submission_dir = Path("submissions") / submission_folder_name
 
 submission_dir.mkdir(
@@ -178,17 +178,6 @@ print(target_distribution)
 assert np.all(np.sum(y_validation, axis=0) > 0), (
     "At least one target has no positive examples in the validation set."
 )
-
-pos_counts = np.sum(y_train, axis=0)
-neg_counts = len(y_train) - pos_counts
-pos_weights = torch.tensor(
-    neg_counts / (pos_counts + 1e-6),
-    dtype=torch.float32,
-    device=device,
-)
-pos_weights = pos_weights.clamp(min=0.1, max=100.0)
-print(f"pos_weights: {pos_weights}")
-
 
 artifact_path = Path('data') / 'model_artifact'
 
@@ -382,83 +371,139 @@ model.eval()
 
 print("Model reset to the original pretrained weights.")
 
-print("\n--- Gradient Ascent unlearning ---")
+print("\n--- Selective Synaptic Dampening unlearning ---")
+
+ssd_batch_size = 512
+ssd_selection_weighting = 1.0
+ssd_dampening_constant = 1.0
+ssd_exponent = 1.0
 
 if device.type == "cuda":
     torch.cuda.synchronize()
 
 unlearning_start_time = time.perf_counter()
 
-gradient_ascent_result = ga.gradient_ascent_unlearning(
+ssd_result = ssd.ssd_unlearning(
     model=model,
+    X_retain=X_train,
+    y_retain=y_train,
     X_forget=X_forget,
     y_forget=y_forget,
     device=device,
-    learning_rate=3e-5,
-    epochs=1,
-    batch_size=512,
-    max_grad_norm=1.0,
+    batch_size=ssd_batch_size,
+    selection_weighting=ssd_selection_weighting,
+    dampening_constant=ssd_dampening_constant,
+    exponent=ssd_exponent,
     random_seed=random_seed,
 )
 
 if device.type == "cuda":
     torch.cuda.synchronize()
 
-gradient_ascent_time_seconds = (
+total_unlearning_time_seconds = (
     time.perf_counter() - unlearning_start_time
 )
 
 print(
-    "Gradient Ascent loss history: "
-    f"{gradient_ascent_result['loss_history']}"
+    "SSD configuration: "
+    f"alpha={ssd_result['selection_weighting']}, "
+    f"lambda={ssd_result['dampening_constant']}, "
+    f"exponent={ssd_result['exponent']}, "
+    f"batch_size={ssd_result['batch_size']}"
 )
 print(
-    "Gradient Ascent execution time: "
-    f"{gradient_ascent_time_seconds:.3f} seconds"
+    "Reference Fisher data: "
+    f"{ssd_result['reference_samples']} samples "
+    "(train/update + forget; validation excluded)"
+)
+print(
+    "Reference Fisher mean BCE: "
+    f"{ssd_result['original_fisher']['mean_bce_loss']:.6f}"
+)
+print(
+    "Forget Fisher mean BCE: "
+    f"{ssd_result['forget_fisher']['mean_bce_loss']:.6f}"
+)
+print(
+    "Selected scalar parameters: "
+    f"{ssd_result['dampening']['selected_elements']} / "
+    f"{ssd_result['dampening']['total_elements']} "
+    f"({100.0 * ssd_result['dampening']['selected_fraction']:.4f}%)"
+)
+print(
+    "Numerically changed scalar parameters: "
+    f"{ssd_result['dampening']['changed_elements']}"
+)
+print(
+    "Dampening factor (min / mean / max): "
+    f"{ssd_result['dampening']['factor_min']:.6f} / "
+    f"{ssd_result['dampening']['factor_mean']:.6f} / "
+    f"{ssd_result['dampening']['factor_max']:.6f}"
+)
+print(
+    "SSD component times (reference / forget / dampening): "
+    f"{ssd_result['original_fisher_time_seconds']:.3f} / "
+    f"{ssd_result['forget_fisher_time_seconds']:.3f} / "
+    f"{ssd_result['dampening_time_seconds']:.3f} seconds"
+)
+print(
+    "Total unlearning time: "
+    f"{total_unlearning_time_seconds:.3f} seconds"
 )
 
-print("\n--- Evaluation after Gradient Ascent ---")
+print("\nSSD selection by parameter:")
+for parameter_name, statistics in (
+    ssd_result["dampening"]["per_parameter"].items()
+):
+    print(
+        f"- {parameter_name}: "
+        f"{statistics['selected_elements']} / "
+        f"{statistics['elements']} "
+        f"({100.0 * statistics['selected_fraction']:.4f}%)"
+    )
 
-y_prob_validation_after_ga = um.predict_in_batches(
+print("\n--- Evaluation after SSD ---")
+
+y_prob_validation_after_ssd = um.predict_in_batches(
     model,
     X_validation,
     batch_size=1024,
 )
 
-y_prob_forget_after_ga = um.predict_in_batches(
+y_prob_forget_after_ssd = um.predict_in_batches(
     model,
     X_forget,
     batch_size=1024,
 )
 
-validation_precision_after_ga = um.precision_at_k(
+validation_precision_after_ssd = um.precision_at_k(
     y_validation,
-    y_prob_validation_after_ga,
+    y_prob_validation_after_ssd,
     k=10,
 )
 
-forget_precision_after_ga = um.precision_at_k(
+forget_precision_after_ssd = um.precision_at_k(
     y_forget,
-    y_prob_forget_after_ga,
+    y_prob_forget_after_ssd,
     k=10,
 )
 
-validation_losses_after_ga = um.compute_bce_loss_per_sample(
+validation_losses_after_ssd = um.compute_bce_loss_per_sample(
     y_validation,
-    y_prob_validation_after_ga,
+    y_prob_validation_after_ssd,
 )
 
-forget_losses_after_ga = um.compute_bce_loss_per_sample(
+forget_losses_after_ssd = um.compute_bce_loss_per_sample(
     y_forget,
-    y_prob_forget_after_ga,
+    y_prob_forget_after_ssd,
 )
 
-validation_bce_after_ga = float(
-    np.mean(validation_losses_after_ga)
+validation_bce_after_ssd = float(
+    np.mean(validation_losses_after_ssd)
 )
 
-forget_bce_after_ga = float(
-    np.mean(forget_losses_after_ga)
+forget_bce_after_ssd = float(
+    np.mean(forget_losses_after_ssd)
 )
 
 baseline_validation_precision = saved_baseline_metrics[
@@ -477,171 +522,59 @@ baseline_forget_bce = saved_baseline_metrics[
     "bce_loss"
 ]["forget"]["mean"]
 
-print("\nPrecision@10:")
+validation_bce_change = (
+    validation_bce_after_ssd
+    - baseline_validation_bce
+)
+
+forget_bce_change = (
+    forget_bce_after_ssd
+    - baseline_forget_bce
+)
+
+selective_forget_bce_change = (
+    forget_bce_change
+    - validation_bce_change
+)
+
+print("\nPrecision@10: baseline -> SSD")
 print(
     f"Validation: {baseline_validation_precision:.6f} "
-    f"-> {validation_precision_after_ga:.6f}"
+    f"-> {validation_precision_after_ssd:.6f}"
 )
 print(
     f"Forget:     {baseline_forget_precision:.6f} "
-    f"-> {forget_precision_after_ga:.6f}"
+    f"-> {forget_precision_after_ssd:.6f}"
 )
 
-print("\nBCE loss:")
+print("\nBCE: baseline -> SSD")
 print(
     f"Validation: {baseline_validation_bce:.6f} "
-    f"-> {validation_bce_after_ga:.6f}"
+    f"-> {validation_bce_after_ssd:.6f}"
 )
 print(
     f"Forget:     {baseline_forget_bce:.6f} "
-    f"-> {forget_bce_after_ga:.6f}"
-)
-
-utility_preserved = (
-    validation_precision_after_ga
-    >= minimum_validation_precision_at_10
-)
-
-if utility_preserved:
-    print("\nUtility check: PASSED")
-else:
-    print("\nUtility check: FAILED")
-
-print("\n--- Retain repair ---")
-
-if device.type == "cuda":
-    torch.cuda.synchronize()
-
-repair_start_time = time.perf_counter()
-
-repair_result = ga.repair_on_retain(
-    model=model,
-    X_retain=X_train,
-    y_retain=y_train,
-    pos_weights=pos_weights,
-    device=device,
-    learning_rate=1e-5,
-    batch_size=512,
-    max_steps=20,
-    max_grad_norm=1.0,
-    random_seed=random_seed,
-)
-
-if device.type == "cuda":
-    torch.cuda.synchronize()
-
-repair_time_seconds = (
-    time.perf_counter() - repair_start_time
-)
-
-total_unlearning_time_seconds = (
-    gradient_ascent_time_seconds
-    + repair_time_seconds
-)
-
-print(
-    f"Repair steps: {repair_result['steps_completed']}"
+    f"-> {forget_bce_after_ssd:.6f}"
 )
 print(
-    f"Repair samples: {repair_result['samples_processed']}"
-)
-print(
-    "Repair weighted loss: "
-    f"{repair_result['mean_weighted_loss']:.6f}"
-)
-print(
-    f"Repair execution time: {repair_time_seconds:.3f} seconds"
-)
-print(
-    "Total unlearning time: "
-    f"{total_unlearning_time_seconds:.3f} seconds"
+    "Selective forget BCE change "
+    "(forget delta - validation delta): "
+    f"{selective_forget_bce_change:+.6f}"
 )
 
-print("\n--- Evaluation after repair ---")
-
-y_prob_validation_after_repair = um.predict_in_batches(
-    model,
-    X_validation,
-    batch_size=1024,
-)
-
-y_prob_forget_after_repair = um.predict_in_batches(
-    model,
-    X_forget,
-    batch_size=1024,
-)
-
-validation_precision_after_repair = um.precision_at_k(
-    y_validation,
-    y_prob_validation_after_repair,
-    k=10,
-)
-
-forget_precision_after_repair = um.precision_at_k(
-    y_forget,
-    y_prob_forget_after_repair,
-    k=10,
-)
-
-validation_losses_after_repair = (
-    um.compute_bce_loss_per_sample(
-        y_validation,
-        y_prob_validation_after_repair,
-    )
-)
-
-forget_losses_after_repair = (
-    um.compute_bce_loss_per_sample(
-        y_forget,
-        y_prob_forget_after_repair,
-    )
-)
-
-validation_bce_after_repair = float(
-    np.mean(validation_losses_after_repair)
-)
-
-forget_bce_after_repair = float(
-    np.mean(forget_losses_after_repair)
-)
-
-print("\nPrecision@10: baseline -> ascent -> repair")
-print(
-    f"Validation: {baseline_validation_precision:.6f} "
-    f"-> {validation_precision_after_ga:.6f} "
-    f"-> {validation_precision_after_repair:.6f}"
-)
-print(
-    f"Forget:     {baseline_forget_precision:.6f} "
-    f"-> {forget_precision_after_ga:.6f} "
-    f"-> {forget_precision_after_repair:.6f}"
-)
-
-print("\nBCE: baseline -> ascent -> repair")
-print(
-    f"Validation: {baseline_validation_bce:.6f} "
-    f"-> {validation_bce_after_ga:.6f} "
-    f"-> {validation_bce_after_repair:.6f}"
-)
-print(
-    f"Forget:     {baseline_forget_bce:.6f} "
-    f"-> {forget_bce_after_ga:.6f} "
-    f"-> {forget_bce_after_repair:.6f}"
-)
-
-repair_utility_preserved = (
-    validation_precision_after_repair
+ssd_utility_preserved = (
+    validation_precision_after_ssd
     >= minimum_validation_precision_at_10
 )
 
 forgetting_signal_preserved = (
-    forget_bce_after_repair
+    forget_bce_after_ssd
     > baseline_forget_bce
 )
 
 print(
-    "\nRepair utility check: "
-    f"{'PASSED' if repair_utility_preserved else 'FAILED'}"
+    "\nSSD utility check: "
+    f"{'PASSED' if ssd_utility_preserved else 'FAILED'}"
 )
 
 print(
@@ -766,7 +699,7 @@ verification_probabilities = um.predict_in_batches(
 
 np.testing.assert_allclose(
     verification_probabilities,
-    y_prob_validation_after_repair[:1024],
+    y_prob_validation_after_ssd[:1024],
     rtol=1e-5,
     atol=1e-6,
 )

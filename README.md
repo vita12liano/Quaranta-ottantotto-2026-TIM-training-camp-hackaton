@@ -9,10 +9,12 @@ This repository contains the code for a machine learning project developed for t
 ├─── data/                     # Contains datasets and model artifacts
 │    ├─── *.csv                # Partitioned training data
 │    ├─── forget_data.csv      # Data for the unlearning/forget phase
-│    ├─── test_data.csv        # Test data
+│    ├─── (hidden test set)     # Held by the challenge organizers
 │    └─── model_artifact       # Pre-trained model artifact
 ├─── utils/                    # Python utility modules
-│    ├─── functions.py         # Helper functions for data processing and training
+│    ├─── functions.py         # Data and pickle helpers
+│    ├─── metrics.py           # Precision@10 and loss-based MIA metrics
+│    ├─── ssd.py               # Selective Synaptic Dampening implementation
 │    └─── model.py             # Definition of the DynamicMLP model
 ├─── .gitignore                # Files ignored by Git
 ├─── data.zip                  # Compressed data archive
@@ -142,16 +144,29 @@ The main script for the project is `main.py`. This script performs the following
 1. Loads the partitioned data from the `data/` folder
 2. Preprocesses the data (handles missing values)
 3. Loads a pre-trained DynamicMLP model from the artifact at `data/model_artifact`
-4. Evaluates the model's performance on the training data
-5. Runs the final evaluation pipeline, which calculates the weighted score summary (currently uses placeholder data)
+4. Evaluates the original model on train/update, validation, and forget data
+5. Applies Selective Synaptic Dampening (SSD) to the pre-trained model
+6. Evaluates Precision@10 and BCE diagnostics after unlearning
+7. Creates and verifies the three files required for submission
 
 To run the script:
 
 ```bash
-python main.py
+python3.8 main.py
 ```
 
-**Note:** The `main.py` script contains hardcoded sections and placeholders, particularly for splitting data into validation, test, and "forget" sets. These sections must be completed to run a full evaluation pipeline.
+### V5: Selective Synaptic Dampening
+
+The `V5` branch implements SSD without retraining the model from scratch:
+
+1. It estimates diagonal Fisher importance on `train/update + forget` using unweighted multi-label BCE.
+2. It estimates forget-specific importance on the forget set.
+3. It selects scalar parameters satisfying `forget_importance > alpha * original_importance`.
+4. It multiplies each selected parameter by the clipped factor `(lambda * original_importance / forget_importance) ** exponent`.
+
+The fixed V5 configuration is `alpha=1.0`, `lambda=1.0`, `exponent=1.0`, and `batch_size=512`. The model remains in evaluation mode while Fisher importance is calculated, so BatchNorm running statistics are not changed. The validation split is excluded from SSD and used only for utility evaluation.
+
+Running `main.py` overwrites the V5 submission artifacts in `submissions/Quaranta-ottantotto_V5/` and verifies that the serialized model reproduces the in-memory predictions.
 
 
 ### Real-Time Leaderboard

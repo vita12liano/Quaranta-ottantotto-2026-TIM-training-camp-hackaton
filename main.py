@@ -26,7 +26,7 @@ random_seed = 42
 validation_fraction = 0.10
 id_col = "user_id"
 
-submission_folder_name = "Quaranta-ottantotto_V2"
+submission_folder_name = "Quaranta-ottantotto_V10"
 submission_dir = Path("submissions") / submission_folder_name
 
 submission_dir.mkdir(
@@ -507,7 +507,7 @@ if utility_preserved:
 else:
     print("\nUtility check: FAILED")
 
-print("\n--- Retain repair ---")
+print("\n--- Ranking-aware retain repair ---")
 
 if device.type == "cuda":
     torch.cuda.synchronize()
@@ -520,11 +520,12 @@ repair_result = ga.repair_on_retain(
     y_retain=y_train,
     pos_weights=pos_weights,
     device=device,
-    learning_rate=1e-5,
+    learning_rate=4e-4,
     batch_size=512,
-    max_steps=20,
+    max_steps=40,
     max_grad_norm=1.0,
     random_seed=random_seed,
+    ranking_weight=9.0,
 )
 
 if device.type == "cuda":
@@ -548,6 +549,18 @@ print(
 print(
     "Repair weighted loss: "
     f"{repair_result['mean_weighted_loss']:.6f}"
+)
+print(
+    "Repair pairwise ranking loss: "
+    f"{repair_result['mean_pairwise_ranking_loss']:.6f}"
+)
+print(
+    "Repair total loss: "
+    f"{repair_result['mean_total_loss']:.6f}"
+)
+print(
+    "Repair ranking weight: "
+    f"{repair_result['ranking_weight']:.2f}"
 )
 print(
     f"Repair execution time: {repair_time_seconds:.3f} seconds"

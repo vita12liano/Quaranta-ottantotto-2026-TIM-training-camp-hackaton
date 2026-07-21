@@ -9,10 +9,12 @@ This repository contains the code for a machine learning project developed for t
 ├─── data/                     # Contains datasets and model artifacts
 │    ├─── *.csv                # Partitioned training data
 │    ├─── forget_data.csv      # Data for the unlearning/forget phase
-│    ├─── test_data.csv        # Test data
+│    ├─── (hidden test set)     # Held by the challenge organizers
 │    └─── model_artifact       # Pre-trained model artifact
 ├─── utils/                    # Python utility modules
-│    ├─── functions.py         # Helper functions for data processing and training
+│    ├─── functions.py         # Data and pickle helpers
+│    ├─── gradientascent.py    # GA and ranking-aware repair
+│    ├─── metrics.py           # Precision@10 and loss-based MIA metrics
 │    └─── model.py             # Definition of the DynamicMLP model
 ├─── .gitignore                # Files ignored by Git
 ├─── data.zip                  # Compressed data archive
@@ -142,8 +144,11 @@ The main script for the project is `main.py`. This script performs the following
 1. Loads the partitioned data from the `data/` folder
 2. Preprocesses the data (handles missing values)
 3. Loads a pre-trained DynamicMLP model from the artifact at `data/model_artifact`
-4. Evaluates the model's performance on the training data
-5. Runs the final evaluation pipeline, which calculates the weighted score summary (currently uses placeholder data)
+4. Evaluates the original model on train/update, validation, and forget data
+5. Applies Gradient Ascent on the forget set
+6. Applies a ranking-aware repair on retain data
+7. Evaluates Precision@10 and BCE diagnostics
+8. Creates and verifies the three files required for submission
 
 To run the script:
 
@@ -151,7 +156,13 @@ To run the script:
 python main.py
 ```
 
-**Note:** The `main.py` script contains hardcoded sections and placeholders, particularly for splitting data into validation, test, and "forget" sets. These sections must be completed to run a full evaluation pipeline.
+### V10: Gradient Ascent with ranking-aware repair
+
+V10 starts from the V3 Gradient Ascent configuration and improves the retain repair by combining weighted multi-label BCE with a pairwise ranking loss. For each positive-negative label pair, the ranking term penalizes a negative logit that is greater than the positive logit. This makes the repair objective better aligned with Precision@10 while preserving the loss increase produced on forget data by Gradient Ascent.
+
+The fixed V10 repair configuration is `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. BatchNorm running statistics remain frozen during both unlearning and repair. The validation split is excluded from model updates and used only for utility evaluation.
+
+Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V10/` and verifies that the serialized artifact reproduces the in-memory model predictions.
 
 
 ### Real-Time Leaderboard

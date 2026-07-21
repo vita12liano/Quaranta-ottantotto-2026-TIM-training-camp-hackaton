@@ -151,6 +151,7 @@ def repair_on_retain(
     max_steps=20,
     max_grad_norm=1.0,
     random_seed=42,
+    ranking_weight=0.0,
 ):
     X_retain = np.asarray(X_retain, dtype=np.float32)
     y_retain = np.asarray(y_retain, dtype=np.float32)
@@ -177,6 +178,11 @@ def repair_on_retain(
 
     if max_steps <= 0:
         raise ValueError("max_steps must be greater than zero.")
+
+    if ranking_weight < 0:
+        raise ValueError(
+            "ranking_weight must be greater than or equal to zero."
+        )
 
     pos_weights = torch.as_tensor(
         pos_weights,
@@ -226,7 +232,9 @@ def repair_on_retain(
     )
 
     steps_completed = 0
-    loss_sum = 0.0
+    weighted_bce_loss_sum = 0.0
+    ranking_loss_sum = 0.0
+    total_loss_sum = 0.0
     samples_processed = 0
 
     for X_batch, y_batch in retain_loader:
@@ -239,7 +247,37 @@ def repair_on_retain(
         optimizer.zero_grad(set_to_none=True)
 
         logits = model(X_batch)
-        repair_loss = loss_function(logits, y_batch)
+        weighted_bce_loss = loss_function(logits, y_batch)
+
+        pairwise_ranking_loss = torch.zeros(
+            (),
+            dtype=logits.dtype,
+            device=device,
+        )
+
+        if ranking_weight > 0:
+            positive_mask = y_batch > 0.5
+            negative_mask = ~positive_mask
+            pair_mask = (
+                positive_mask.unsqueeze(2)
+                & negative_mask.unsqueeze(1)
+            )
+
+            if torch.any(pair_mask):
+                # For every positive-negative label pair, penalize a
+                # negative logit that is greater than the positive logit.
+                pairwise_losses = torch.nn.functional.softplus(
+                    logits.unsqueeze(1)
+                    - logits.unsqueeze(2)
+                )
+                pairwise_ranking_loss = (
+                    pairwise_losses[pair_mask].mean()
+                )
+
+        repair_loss = (
+            weighted_bce_loss
+            + ranking_weight * pairwise_ranking_loss
+        )
 
         if not torch.isfinite(repair_loss):
             raise FloatingPointError(
@@ -265,8 +303,17 @@ def repair_on_retain(
         optimizer.step()
 
         batch_samples = len(X_batch)
-        loss_sum += (
-            float(repair_loss.detach().cpu()) * batch_samples
+        weighted_bce_loss_sum += (
+            float(weighted_bce_loss.detach().cpu())
+            * batch_samples
+        )
+        ranking_loss_sum += (
+            float(pairwise_ranking_loss.detach().cpu())
+            * batch_samples
+        )
+        total_loss_sum += (
+            float(repair_loss.detach().cpu())
+            * batch_samples
         )
         samples_processed += batch_samples
         steps_completed += 1
@@ -280,11 +327,17 @@ def repair_on_retain(
     model.eval()
 
     return {
-        "mean_weighted_loss": loss_sum / samples_processed,
+        "mean_weighted_loss": (
+            weighted_bce_loss_sum / samples_processed
+        ),
+        "mean_pairwise_ranking_loss": (
+            ranking_loss_sum / samples_processed
+        ),
+        "mean_total_loss": total_loss_sum / samples_processed,
         "steps_completed": steps_completed,
         "samples_processed": samples_processed,
         "learning_rate": learning_rate,
         "batch_size": batch_size,
         "max_grad_norm": max_grad_norm,
+        "ranking_weight": ranking_weight,
     }
-

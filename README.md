@@ -156,13 +156,15 @@ To run the script:
 python main.py
 ```
 
-### V13: Gradient Ascent with positive-user-aware sampling
+### V14: Gradient Ascent with positive-user-aware sampling
 
-V13 starts directly from V10 and preserves its Gradient Ascent configuration and global pairwise ranking loss. The repair batches are stratified so that 35% of their users have at least one positive target, instead of the approximately 12% obtained through natural random sampling. This exposes the ranking loss to substantially more useful retain users during the same 40 update steps.
+V14 starts directly from V13 and preserves its Gradient Ascent configuration and global pairwise ranking loss. The repair batches are stratified so that 45% of their users have at least one positive target, instead of the approximately 12% obtained through natural random sampling. This exposes the ranking loss to substantially more useful retain users during the same 40 update steps.
 
-To avoid changing the data distribution seen by weighted BCE, V13 applies inverse sampling-probability weights separately to positive and zero-positive users. The fixed repair configuration is `positive_user_fraction=0.35`, `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. Sampling is deterministic and avoids repetition until a pool is exhausted. BatchNorm running statistics remain frozen during both unlearning and repair, and the validation split remains excluded from every model update.
+To avoid changing the data distribution seen by weighted BCE, V14 applies inverse sampling-probability weights separately to positive and zero-positive users. The fixed repair configuration is `positive_user_fraction=0.45`, `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. Sampling is deterministic and avoids repetition until a pool is exhausted. BatchNorm running statistics remain frozen during both unlearning and repair, and the validation split remains excluded from every model update.
 
-Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V13/` and verifies that the serialized artifact reproduces the in-memory model predictions.
+Sampling fractions of 35%, 40%, 45%, and 50% were compared across five validation splits. The 45% configuration was selected because it achieved the highest mean Precision@10, the highest seed-42 Precision@10, and the best mean MIA resistance among the tested fractions.
+
+Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V14/` and verifies that the serialized artifact reproduces the in-memory model predictions.
 
 
 ### Real-Time Leaderboard

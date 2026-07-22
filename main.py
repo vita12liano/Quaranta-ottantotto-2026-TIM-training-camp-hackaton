@@ -26,7 +26,7 @@ random_seed = 42
 validation_fraction = 0.10
 id_col = "user_id"
 
-submission_folder_name = "Quaranta-ottantotto_V13"
+submission_folder_name = "Quaranta-ottantotto_V14"
 submission_dir = Path("submissions") / submission_folder_name
 
 submission_dir.mkdir(
@@ -526,7 +526,7 @@ repair_result = ga.repair_on_retain(
     max_grad_norm=1.0,
     random_seed=random_seed,
     ranking_weight=9.0,
-    positive_user_fraction=0.35,
+    positive_user_fraction=0.45,
 )
 
 if device.type == "cuda":

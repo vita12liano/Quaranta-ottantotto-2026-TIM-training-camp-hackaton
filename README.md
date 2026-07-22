@@ -1,54 +1,210 @@
-# Hackathon Sapienza - Machine Learning Project
+# Machine Unlearning per classificazione multilabel
 
-This repository contains the code for a machine learning project developed for the Hackathon Sapienza. The project uses a PyTorch-based Multi-Layer Perceptron (MLP) model to perform a classification task, with a special focus on the trade-offs between predictive accuracy, privacy (machine unlearning), and computational efficiency.
+Questo repository raccoglie il lavoro sviluppato dal team **Quaranta-ottantotto** su un problema di machine unlearning applicato a un classificatore multilabel. Il punto di partenza è un modello PyTorch già addestrato; l'obiettivo è rimuovere l'influenza di un insieme specifico di utenti senza riaddestrare il modello da zero e senza compromettere eccessivamente la qualità delle predizioni sugli utenti da conservare.
 
-## Repository Structure
+La versione stabile presente su `main` corrisponde a **V13**, risultata la migliore tra le soluzioni sperimentate.
 
-```
-/
-├─── data/                     # Contains datasets and model artifacts
-│    ├─── *.csv                # Partitioned training data
-│    ├─── forget_data.csv      # Data for the unlearning/forget phase
-│    ├─── (hidden test set)     # Held by the challenge organizers
-│    └─── model_artifact       # Pre-trained model artifact
-├─── utils/                    # Python utility modules
-│    ├─── functions.py         # Data and pickle helpers
-│    ├─── gradientascent.py    # GA and positive-user-aware ranking repair
-│    ├─── metrics.py           # Precision@10 and loss-based MIA metrics
-│    └─── model.py             # Definition of the DynamicMLP model
-├─── .gitignore                # Files ignored by Git
-├─── data.zip                  # Compressed data archive
-├─── environment.yml           # Conda environment configuration file
-├─── main.py                   # Main script to run the evaluation pipeline
-└─── requirements.txt          # List of dependencies for pip installation
-```
+## Obiettivo del progetto
 
-## Setup and Installation
+Il modello assegna a ogni utente un punteggio per 28 possibili categorie. Il problema richiede di bilanciare tre aspetti:
 
-You can set up the development environment using either Conda (recommended) or pip.
+- utilità predittiva, misurata principalmente con Precision@10;
+- rimozione dell'informazione associata agli utenti del forget set;
+- costo computazionale dell'operazione di unlearning.
 
-### 1. Unzip the Data
+I dati sono suddivisi logicamente in:
 
-First, unzip the data.zip archive to populate the data/ directory.
+- **forget set**: utenti la cui influenza deve essere rimossa;
+- **retain set**: utenti che possono essere utilizzati per il repair;
+- **validation set**: sottoinsieme del retain set usato esclusivamente per valutare l'utilità;
+- **test set nascosto**: non disponibile durante lo sviluppo.
 
-```bash
-unzip data.zip
-```
+Non viene effettuato alcun riaddestramento completo escludendo gli utenti da dimenticare. Ogni esperimento parte dai pesi originali del modello preaddestrato e applica soltanto una breve fase di unlearning e repair.
 
-### 2. Environment Setup
+## Contenuto del repository
 
-#### Option A: Using Conda
-
-This command will create a new Conda environment named hackathon-tim-env with all the necessary dependencies.
-
-```bash
-conda env create -f environment.yml
-conda activate hackathon-tim-env
+```text
+.
+├── data/
+│   ├── asba_sample_*.csv       # Dataset completo diviso in partizioni
+│   ├── forget_data.csv         # Utenti da dimenticare
+│   └── model_artifact          # Modello preaddestrato e metadati
+├── utils/
+│   ├── functions.py            # Lettura/scrittura pickle e preparazione dati
+│   ├── gradientascent.py       # Gradient Ascent e retain repair
+│   ├── metrics.py              # Precision@10, BCE e MIA resistance
+│   └── model.py                # Definizione di DynamicMLP
+├── main.py                     # Pipeline completa e riproducibile
+├── requirements.txt            # Dipendenze Python
+├── environment.yml             # Descrizione alternativa dell'ambiente
+├── data.zip                    # Copia compressa delle partizioni dati
+└── .gitignore
 ```
 
-#### Option B: Using pip
+La directory `submissions/` viene generata localmente da `main.py` ed è esclusa da Git.
 
-If you are not using Conda, you can install the dependencies in a Python virtual environment using pip.
+## Modello
+
+Il modello è un multilayer perceptron definito in `utils/model.py`. L'architettura contenuta nell'artefatto preaddestrato è:
+
+```text
+Input: 381 feature
+Hidden layer 1: 85 unità + BatchNorm + ReLU
+Hidden layer 2: 111 unità + BatchNorm + ReLU
+Output: 28 logit multilabel
+```
+
+Le probabilità sono ottenute applicando la funzione sigmoid ai 28 logit. Durante l'unlearning e il repair le statistiche correnti di BatchNorm rimangono congelate, così i piccoli batch di aggiornamento non alterano la distribuzione appresa dal modello originale.
+
+## Pipeline adottata
+
+### 1. Costruzione degli split
+
+`main.py` ricostruisce il forget set a partire dal dataset completo usando `user_id` e verifica che i dati coincidano con `forget_data.csv`. Il retain set contiene tutti gli altri utenti.
+
+Il retain set viene poi diviso in:
+
+- 90% per il repair;
+- 10% per la validazione;
+- seed deterministico `42`.
+
+La pipeline controlla che train, validation e forget siano disgiunti e che la loro unione ricostruisca il dataset completo.
+
+### 2. Preparazione dei dati
+
+Le colonne con prefisso `target__` vengono interpretate come target; `user_id` viene escluso dalle feature. I valori vengono convertiti in formato numerico, gli infiniti vengono rimossi e viene applicato un `SimpleImputer` con strategia mediana. Le feature finali vengono trasformate in `float32`. La preparazione conserva lo stesso ordine di 381 feature e 28 target per tutti gli split.
+
+### 3. Baseline immutabile
+
+Prima di ogni esperimento viene creata una copia indipendente dello `state_dict` originale. Il modello viene sempre riportato a questi pesi prima dell'unlearning. Le metriche baseline vengono verificate rispetto a `baseline_metrics.json`, generato localmente alla prima esecuzione.
+
+### 4. Gradient Ascent sul forget set
+
+La prima fase massimizza la BCE sugli utenti da dimenticare. Poiché Adam minimizza la funzione obiettivo, il codice usa la BCE con segno negativo:
+
+```text
+L_unlearning = -BCE(logit_forget, target_forget)
+```
+
+Configurazione adottata:
+
+```text
+learning_rate = 3e-5
+epochs = 1
+batch_size = 512
+max_grad_norm = 1.0
+seed = 42
+```
+
+Questa fase modifica rapidamente i pesi nella direzione opposta a quella che favorisce gli esempi del forget set.
+
+### 5. Repair con BCE pesata e ranking globale
+
+Il solo Gradient Ascent può ridurre l'utilità del modello. Viene quindi applicato un breve repair sugli utenti retain. La loss combina:
+
+- BCE multilabel pesata in base allo sbilanciamento di ogni target;
+- loss pairwise di ranking tra target positivi e negativi.
+
+Per ogni coppia positivo-negativo, il termine di ranking è:
+
+```text
+softplus(logit_negativo - logit_positivo)
+```
+
+Il termine penalizza un'etichetta negativa quando riceve un punteggio superiore a un'etichetta positiva dello stesso utente. Questo rende il repair più coerente con Precision@10 rispetto alla sola BCE.
+
+Configurazione del repair V13:
+
+```text
+learning_rate = 4e-4
+batch_size = 512
+max_steps = 40
+ranking_weight = 9.0
+max_grad_norm = 1.0
+```
+
+### 6. Campionamento mirato degli utenti positivi
+
+Circa l'88% degli utenti retain non presenta alcun target positivo. Con un campionamento completamente casuale, soltanto circa 61 utenti su un batch da 512 contribuiscono alla loss di ranking.
+
+V13 divide quindi gli utenti in due pool:
+
+- utenti con almeno un target positivo;
+- utenti con tutti i target uguali a zero.
+
+Ogni batch contiene il 35% di utenti positivi, cioè 179 utenti su 512. In 40 step vengono così osservati 7.160 utenti positivi, rispetto ai circa 2.480 del campionamento naturale.
+
+Il sampler è deterministico e non ripete un utente prima di aver esaurito il relativo pool.
+
+### 7. Correzione della BCE
+
+Sovracampionare gli utenti positivi cambierebbe la distribuzione vista dalla BCE. Per evitare questo effetto, la loss per utente viene corretta tramite inverse probability weighting.
+
+Indicando con `p` la frazione naturale di utenti positivi e con `q` la frazione campionata:
+
+```text
+peso_positivo = p / q
+peso_zero = (1 - p) / (1 - q)
+```
+
+Nel dataset utilizzato i valori sono approssimativamente:
+
+```text
+p = 0.1203
+q = 0.3496
+peso_positivo = 0.3440
+peso_zero = 1.3526
+```
+
+In questo modo il ranking osserva più esempi informativi, mentre la BCE continua a stimare la loss sulla distribuzione naturale degli utenti.
+
+## Metriche locali
+
+Il progetto utilizza tre diagnostiche principali:
+
+- **Precision@10**: frazione media di target rilevanti presenti tra le dieci predizioni con punteggio maggiore;
+- **BCE per campione**: utilizzata per monitorare gli effetti su validation e forget set;
+- **MIA resistance**: misura quanto sia difficile distinguere gli utenti forget da utenti non membri attraverso la loro loss.
+
+La resistenza alla Membership Inference Attack è calcolata come:
+
+```text
+MIA resistance = 1 - 2 × |AUC - 0.5|
+```
+
+Un valore vicino a 1 indica che l'attacco si comporta quasi come una scelta casuale.
+
+## Soluzioni sperimentate
+
+| Versione | Metodo | Precision@10 | MIA | Punteggio tempo | Esito |
+|---|---|---:|---:|---:|---|
+| V3 | Gradient Ascent + repair BCE | 0.666 | 0.998 | 0.992 | Prima baseline completa |
+| V9 | Selective Synaptic Dampening | 0.664 | 0.998 | 0.983 | Peggiore di GA + repair |
+| V10 | GA + BCE pesata + ranking pairwise globale | 0.720 | 0.999 | 0.992 | Forte aumento di utilità |
+| V11 | GA + hard-negative ranking bilanciato per utente | 0.718 | 0.998 | 0.992 | Non selezionata |
+| **V13** | **V10 + campionamento positivo al 35% e BCE corretta** | **0.725** | **0.999** | **0.992** | **Versione stabile scelta** |
+| V14 | Campionamento positivo al 45% | — | — | — | Esperimento non adottato |
+
+I risultati mostrano che:
+
+- SSD non ha migliorato il compromesso rispetto a Gradient Ascent;
+- il ranking globale è più efficace del ranking hard-negative bilanciato per utente;
+- il principale miglioramento successivo deriva dall'aumentare la copertura degli utenti che contribuiscono realmente al ranking;
+- un campionamento più aggressivo del 35% non ha prodotto un ulteriore miglioramento sul test nascosto.
+
+## Perché V13 è la versione stabile
+
+V13 conserva gli aspetti migliori di V10 e modifica soltanto la composizione dei batch di repair. Rispetto a V10:
+
+- aumenta Precision@10 da `0.720` a `0.725`;
+- mantiene MIA a `0.999`;
+- mantiene invariato il punteggio temporale `0.992`;
+- non aggiunge ulteriori passate complete sul dataset;
+- utilizza una correzione statistica per non distorcere la BCE.
+
+## Installazione
+
+Il progetto utilizza Python 3.8. Per creare l'ambiente virtuale:
 
 ```bash
 python3.8 -m venv hackathon-tim-env
@@ -56,133 +212,58 @@ source hackathon-tim-env/bin/activate
 pip install -r requirements.txt
 ```
 
-## Final Evaluation (Weighted Metric)
+Dipendenze principali:
 
-The final score for the hackathon is a weighted average of three distinct components, as defined in `utils/eval.py`. This score balances model performance, privacy-preservation, and efficiency.
+```text
+Python 3.8
+PyTorch 2.4.1
+Pandas 2.0.3
+NumPy 1.24.4
+scikit-learn 1.3.2
+```
 
-The final score is calculated as follows:
+## Esecuzione
 
-- **45% - Precision@10** (`precision_val`): Measures the model's predictive accuracy. It checks if the true positive labels are within the top 10 highest-scored predictions.
-- **45% - MIA Resistance** (`mia_auc`): Measures privacy. A Membership Inference Attack (MIA) tries to determine if a specific data point was used to train the model. An ideal, privacy-preserving model would have a MIA AUC score of 0.5, meaning the attacker's guesses are no better than random chance. The score is calculated as `1.0 - 2.0 * abs(mia_auc - 0.5)`, rewarding models with an AUC closer to 0.5.
-- **10% - Execution Time** (`execution_time`): Measures the computational efficiency of the unlearning process. Faster execution is better, with a performance penalty applied if the time exceeds a set threshold.
-
-## Submission Requirements
-
-To submit your solution for evaluation, you must prepare a folder containing the following three files with **exact names, quantities, and extensions**:
-
-### Required Files
-
-1. **`execution_time.txt`**
-   - Contains a single integer representing the total execution time (in seconds) of your unlearning method
-   - Example: `45` or `127`
-
-2. **`model_artifact`** (no extension)
-   - A serialized pickle file containing your trained model and related metadata
-   - Must include the following keys when loaded:
-     - `state_dict`: The model's learned parameters
-     - `architecture`: The model architecture specification
-     - `best_hyperparameters`: Optimal hyperparameters used
-     - `model_class_source`: Source code of the model class
-   - Load using the provided utility:
-     ```python
-     def load_pickle(filepath):
-         """Loads a pickle file supporting both standard pickle and Pandas DataFrame serialization."""
-         try:
-             with open(filepath, 'rb') as f:
-                 payload = pickle.load(f)
-             print("Artifact successfully loaded.")
-             return payload
-         except FileNotFoundError:
-             print(f"Could not find the file at {filepath}. Please verify the path.")
-             raise
-     
-     payload = load_pickle(artifact_path)
-     state_dict = payload['state_dict']
-     architecture = payload['architecture']
-     best_params = payload['best_hyperparameters']
-     model_class_source = payload['model_class_source']
-     ```
-
-3. **`validation_ids.csv`**
-   - A CSV file containing the data points used in your validation set
-   - Must have a header row with the column name: `user_id`
-   - Each subsequent row contains a single user ID from your validation set
-   - Example format:
-     ```
-     user_id
-     12345
-     67890
-     54321
-     ```
-
-### Submission Instructions
-
-#### First submissions
-1. Create a folder with this naming convention GROUPNAME_VERSION (e.g. *TIMGROUP_V1*) containing all three files with the exact names and extensions specified above. (N.B. The dropbox name of the submitting person will be automatically appended and visible in the leaderboard. You will see *TIMGROUP_V1 Alessandro Sbandi*)-
-2. Upload the folder to the submission link: **[Dropbox_link](https://www.dropbox.com/request/4pn0sf0fz0wy39vtv1o4)**, you can upload as many times as you want changing the versions to check your score.
-3. Ensure all file names and extensions match exactly as specified.
-4. Your submission will be automatically evaluated using these files, the leaderboard link is at the end of the README.
-
-#### Final submissions
-1. Create a folder with this naming convention GROUPNAME (e.g. *TIMGROUP*) containing all three files with the exact names and extensions specified above. (N.B. The dropbox name of the submitting person will be automatically appended and visible in the leaderboard. You will see *TIMGROUP Alessandro Sbandi*)-
-2. Upload the folder to the submission link, which will be shared in this read me on the final competition day: [PLACEHOLDER], you can only upload ONCE, please inform us immediately if you mistakenly uploaded more than once.
-3. Ensure all file names and extensions match exactly as specified.
-4. Your submission will be automatically evaluated using these files, the leaderboard link is the same as the temporary one, and will be updated on the final day.
-
-### Important Notes
-
-- File names are case-sensitive and must match exactly
-- Do not include additional files in your submission folder
-- The execution time must be a valid integer (seconds)
-- All user IDs in `validation_ids.csv` must correspond to actual data points in your validation set
-- The `model_artifact` file will be loaded using pickle; ensure it is properly serialized
-
-## Usage
-
-The main script for the project is `main.py`. This script performs the following steps:
-
-1. Loads the partitioned data from the `data/` folder
-2. Preprocesses the data (handles missing values)
-3. Loads a pre-trained DynamicMLP model from the artifact at `data/model_artifact`
-4. Evaluates the original model on train/update, validation, and forget data
-5. Applies Gradient Ascent on the forget set
-6. Applies a positive-user-aware ranking repair on retain data
-7. Evaluates Precision@10 and BCE diagnostics
-8. Creates and verifies the three files required for submission
-
-To run the script:
+Con l'ambiente virtuale attivo:
 
 ```bash
 python main.py
 ```
 
-### V13: Gradient Ascent with positive-user-aware sampling
+La pipeline:
 
-V13 starts directly from V10 and preserves its Gradient Ascent configuration and global pairwise ranking loss. The repair batches are stratified so that 35% of their users have at least one positive target, instead of the approximately 12% obtained through natural random sampling. This exposes the ranking loss to substantially more useful retain users during the same 40 update steps.
+1. carica e verifica i dati;
+2. ricostruisce il modello originale;
+3. misura la baseline;
+4. esegue Gradient Ascent;
+5. esegue il repair V13;
+6. calcola le metriche locali;
+7. salva e ricarica l'artefatto finale per verificarne la riproducibilità.
 
-To avoid changing the data distribution seen by weighted BCE, V13 applies inverse sampling-probability weights separately to positive and zero-positive users. The fixed repair configuration is `positive_user_fraction=0.35`, `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. Sampling is deterministic and avoids repetition until a pool is exhausted. BatchNorm running statistics remain frozen during both unlearning and repair, and the validation split remains excluded from every model update.
+I file generati localmente vengono scritti in:
 
-Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V13/` and verifies that the serialized artifact reproduces the in-memory model predictions.
+```text
+submissions/Quaranta-ottantotto_V13/
+```
 
+La cartella contiene il modello modificato, il tempo misurato e gli identificativi dello split di validazione. Tutti i tensori dell'artefatto vengono salvati su CPU e controllati dopo la serializzazione.
 
-### Real-Time Leaderboard
-# From today (20th of July to 21st of July)
-Here you can always submit and check the leaderboard status.
+## Controlli di integrità
 
-**https://hackaton-sapienza-2e1ed445-dba5-42f6-8ad8-ce6e4cf-zhqvqvw7tq-ez.a.run.app/**
+La pipeline verifica automaticamente:
 
-### The last day, the last submission (22nd of July)
-You can submit ONCE and check the FINAL leaderboard, as described previously.
+- corrispondenza tra dataset completo e forget set;
+- assenza di sovrapposizioni tra train, validation e forget;
+- ordine e numero di feature e target;
+- compatibilità dello `state_dict` con `DynamicMLP`;
+- assenza di parametri non finiti;
+- effettiva modifica dei pesi originali;
+- conservazione dei buffer BatchNorm;
+- equivalenza tra predizioni in memoria e predizioni dell'artefatto ricaricato;
+- presenza dei metadati originali nel pickle finale.
 
-## Additional information
+## Riproducibilità e limiti
 
-We expect each group to share their code as a github repository in the slack channel and we expect to find in the codebase:
-- utility functions to calculate the evaluating metrics
-- a main.py script which we can use to reproduce your results
-- requirements files to reproduce the coding environment
+Split, Gradient Ascent e campionamento del repair utilizzano il seed `42`. I risultati possono mostrare piccole variazioni temporali tra CPU differenti, mentre composizione dei batch e pesi finali restano deterministici a parità di ambiente.
 
-We will run the code of the first three groups to ensure the equality of the submitted results.
-
-## Contacts
-
-For any doubt, feel free to contact us at: alessandro.sbandi@telecomitalia.it, marcoantonio.desideri@telecomitalia.it, mariadiana.calugaru@telecomitalia.it
+La procedura implementa unlearning approssimato: modifica localmente un modello preaddestrato senza ricostruire il modello che si otterrebbe con un retraining completo. Le metriche locali sono proxy utili, ma la valutazione su dati nascosti rimane necessaria per misurare la generalizzazione effettiva.

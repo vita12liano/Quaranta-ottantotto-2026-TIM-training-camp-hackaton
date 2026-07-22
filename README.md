@@ -13,7 +13,7 @@ This repository contains the code for a machine learning project developed for t
 │    └─── model_artifact       # Pre-trained model artifact
 ├─── utils/                    # Python utility modules
 │    ├─── functions.py         # Data and pickle helpers
-│    ├─── gradientascent.py    # GA and ranking-aware repair
+│    ├─── gradientascent.py    # GA and hard-negative ranking repair
 │    ├─── metrics.py           # Precision@10 and loss-based MIA metrics
 │    └─── model.py             # Definition of the DynamicMLP model
 ├─── .gitignore                # Files ignored by Git
@@ -146,7 +146,7 @@ The main script for the project is `main.py`. This script performs the following
 3. Loads a pre-trained DynamicMLP model from the artifact at `data/model_artifact`
 4. Evaluates the original model on train/update, validation, and forget data
 5. Applies Gradient Ascent on the forget set
-6. Applies a ranking-aware repair on retain data
+6. Applies a user-balanced hard-negative ranking repair on retain data
 7. Evaluates Precision@10 and BCE diagnostics
 8. Creates and verifies the three files required for submission
 
@@ -156,13 +156,13 @@ To run the script:
 python main.py
 ```
 
-### V10: Gradient Ascent with ranking-aware repair
+### V11: Gradient Ascent with user-balanced hard-negative repair
 
-V10 starts from the V3 Gradient Ascent configuration and improves the retain repair by combining weighted multi-label BCE with a pairwise ranking loss. For each positive-negative label pair, the ranking term penalizes a negative logit that is greater than the positive logit. This makes the repair objective better aligned with Precision@10 while preserving the loss increase produced on forget data by Gradient Ascent.
+V11 starts from the V10 Gradient Ascent configuration and changes the retain repair to focus on the highest-scoring incorrect labels. For every user with at least one positive label, it selects the 20 hardest negatives, computes all positive-to-hard-negative ranking losses, averages them within that user, and only then averages across valid users. Consequently, users with many positive-negative pairs do not dominate the repair objective.
 
-The fixed V10 repair configuration is `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. BatchNorm running statistics remain frozen during both unlearning and repair. The validation split is excluded from model updates and used only for utility evaluation.
+The ranking term is combined with weighted multi-label BCE. The fixed V11 repair configuration is `hard_negative_count=20`, `learning_rate=6e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=18.0`. BatchNorm running statistics remain frozen during both unlearning and repair. The validation split is excluded from model updates and used only for utility evaluation.
 
-Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V10/` and verifies that the serialized artifact reproduces the in-memory model predictions.
+Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V11/` and verifies that the serialized artifact reproduces the in-memory model predictions.
 
 
 ### Real-Time Leaderboard

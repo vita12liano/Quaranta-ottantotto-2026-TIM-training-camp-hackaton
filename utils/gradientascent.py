@@ -9,6 +9,96 @@ def set_batch_norm_to_eval(model):
         if isinstance(module, nn.BatchNorm1d):
             module.eval()
 
+
+def compute_pairwise_ranking_loss(
+    logits,
+    targets,
+    hard_negative_count=None,
+):
+    """Compute all-pairs or per-user hard-negative ranking loss."""
+    if logits.ndim != 2 or targets.ndim != 2:
+        raise ValueError(
+            "logits and targets must be two-dimensional."
+        )
+
+    if logits.shape != targets.shape:
+        raise ValueError(
+            f"Shape mismatch: logits={tuple(logits.shape)}, "
+            f"targets={tuple(targets.shape)}."
+        )
+
+    if hard_negative_count is not None:
+        if not isinstance(hard_negative_count, int):
+            raise TypeError(
+                "hard_negative_count must be an integer or None."
+            )
+
+        if hard_negative_count <= 0:
+            raise ValueError(
+                "hard_negative_count must be greater than zero."
+            )
+
+    positive_mask = targets > 0.5
+    negative_mask = ~positive_mask
+
+    if hard_negative_count is None:
+        pair_mask = (
+            positive_mask.unsqueeze(2)
+            & negative_mask.unsqueeze(1)
+        )
+
+        if not torch.any(pair_mask):
+            return logits.sum() * 0.0
+
+        pairwise_losses = torch.nn.functional.softplus(
+            logits.unsqueeze(1)
+            - logits.unsqueeze(2)
+        )
+        return pairwise_losses[pair_mask].mean()
+
+    number_of_labels = logits.shape[1]
+    selected_negative_count = min(
+        hard_negative_count,
+        number_of_labels,
+    )
+
+    masked_negative_logits = logits.masked_fill(
+        ~negative_mask,
+        float("-inf"),
+    )
+    hard_negative_logits, hard_negative_indices = torch.topk(
+        masked_negative_logits,
+        k=selected_negative_count,
+        dim=1,
+    )
+    valid_hard_negatives = torch.gather(
+        negative_mask,
+        dim=1,
+        index=hard_negative_indices,
+    )
+
+    pair_mask = (
+        positive_mask.unsqueeze(2)
+        & valid_hard_negatives.unsqueeze(1)
+    )
+    pairs_per_user = pair_mask.sum(dim=(1, 2))
+    valid_users = pairs_per_user > 0
+
+    if not torch.any(valid_users):
+        return logits.sum() * 0.0
+
+    pairwise_losses = torch.nn.functional.softplus(
+        hard_negative_logits.unsqueeze(1)
+        - logits.unsqueeze(2)
+    )
+    pairwise_loss_per_user = (
+        (pairwise_losses * pair_mask).sum(dim=(1, 2))
+        / pairs_per_user.clamp(min=1)
+    )
+
+    return pairwise_loss_per_user[valid_users].mean()
+
+
 def gradient_ascent_unlearning(
     model,
     X_forget,
@@ -152,6 +242,7 @@ def repair_on_retain(
     max_grad_norm=1.0,
     random_seed=42,
     ranking_weight=0.0,
+    hard_negative_count=None,
 ):
     X_retain = np.asarray(X_retain, dtype=np.float32)
     y_retain = np.asarray(y_retain, dtype=np.float32)
@@ -183,6 +274,17 @@ def repair_on_retain(
         raise ValueError(
             "ranking_weight must be greater than or equal to zero."
         )
+
+    if hard_negative_count is not None:
+        if not isinstance(hard_negative_count, int):
+            raise TypeError(
+                "hard_negative_count must be an integer or None."
+            )
+
+        if hard_negative_count <= 0:
+            raise ValueError(
+                "hard_negative_count must be greater than zero."
+            )
 
     pos_weights = torch.as_tensor(
         pos_weights,
@@ -256,23 +358,13 @@ def repair_on_retain(
         )
 
         if ranking_weight > 0:
-            positive_mask = y_batch > 0.5
-            negative_mask = ~positive_mask
-            pair_mask = (
-                positive_mask.unsqueeze(2)
-                & negative_mask.unsqueeze(1)
+            pairwise_ranking_loss = (
+                compute_pairwise_ranking_loss(
+                    logits=logits,
+                    targets=y_batch,
+                    hard_negative_count=hard_negative_count,
+                )
             )
-
-            if torch.any(pair_mask):
-                # For every positive-negative label pair, penalize a
-                # negative logit that is greater than the positive logit.
-                pairwise_losses = torch.nn.functional.softplus(
-                    logits.unsqueeze(1)
-                    - logits.unsqueeze(2)
-                )
-                pairwise_ranking_loss = (
-                    pairwise_losses[pair_mask].mean()
-                )
 
         repair_loss = (
             weighted_bce_loss
@@ -340,4 +432,5 @@ def repair_on_retain(
         "batch_size": batch_size,
         "max_grad_norm": max_grad_norm,
         "ranking_weight": ranking_weight,
+        "hard_negative_count": hard_negative_count,
     }

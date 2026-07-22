@@ -156,13 +156,13 @@ To run the script:
 python main.py
 ```
 
-### V12: Gradient Ascent with positive-user-aware sampling
+### V13: Gradient Ascent with positive-user-aware sampling
 
-V12 starts directly from V10 and preserves its Gradient Ascent configuration and global pairwise ranking loss. The repair batches are stratified so that 35% of their users have at least one positive target, instead of the approximately 12% obtained through natural random sampling. This exposes the ranking loss to substantially more useful retain users during the same 40 update steps.
+V13 starts directly from V10 and preserves its Gradient Ascent configuration and global pairwise ranking loss. The repair batches are stratified so that 35% of their users have at least one positive target, instead of the approximately 12% obtained through natural random sampling. This exposes the ranking loss to substantially more useful retain users during the same 40 update steps.
 
-To avoid changing the data distribution seen by weighted BCE, V12 applies inverse sampling-probability weights separately to positive and zero-positive users. The fixed repair configuration is `positive_user_fraction=0.35`, `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. Sampling is deterministic and avoids repetition until a pool is exhausted. BatchNorm running statistics remain frozen during both unlearning and repair, and the validation split remains excluded from every model update.
+To avoid changing the data distribution seen by weighted BCE, V13 applies inverse sampling-probability weights separately to positive and zero-positive users. The fixed repair configuration is `positive_user_fraction=0.35`, `learning_rate=4e-4`, `max_steps=40`, `batch_size=512`, and `ranking_weight=9.0`. Sampling is deterministic and avoids repetition until a pool is exhausted. BatchNorm running statistics remain frozen during both unlearning and repair, and the validation split remains excluded from every model update.
 
-Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V12/` and verifies that the serialized artifact reproduces the in-memory model predictions.
+Running `main.py` overwrites the three files in `submissions/Quaranta-ottantotto_V13/` and verifies that the serialized artifact reproduces the in-memory model predictions.
 
 
 ### Real-Time Leaderboard

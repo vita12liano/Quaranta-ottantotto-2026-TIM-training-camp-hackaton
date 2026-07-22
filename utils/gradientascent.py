@@ -9,6 +9,115 @@ def set_batch_norm_to_eval(model):
         if isinstance(module, nn.BatchNorm1d):
             module.eval()
 
+
+def stratified_repair_batch_indices(
+    positive_indices,
+    zero_positive_indices,
+    batch_size,
+    positive_user_fraction,
+    max_steps,
+    generator,
+):
+    """Yield deterministic mixed-user batches without early repetition."""
+    positive_indices = torch.as_tensor(
+        positive_indices,
+        dtype=torch.long,
+    )
+    zero_positive_indices = torch.as_tensor(
+        zero_positive_indices,
+        dtype=torch.long,
+    )
+
+    if positive_indices.ndim != 1:
+        raise ValueError("positive_indices must be one-dimensional.")
+
+    if zero_positive_indices.ndim != 1:
+        raise ValueError(
+            "zero_positive_indices must be one-dimensional."
+        )
+
+    if len(positive_indices) == 0:
+        raise ValueError("There are no positive users to sample.")
+
+    if len(zero_positive_indices) == 0:
+        raise ValueError(
+            "There are no zero-positive users to sample."
+        )
+
+    positive_batch_size = int(
+        round(batch_size * positive_user_fraction)
+    )
+    positive_batch_size = max(
+        1,
+        min(positive_batch_size, batch_size - 1),
+    )
+    zero_positive_batch_size = (
+        batch_size - positive_batch_size
+    )
+
+    pools = [positive_indices, zero_positive_indices]
+    requested_counts = [
+        positive_batch_size,
+        zero_positive_batch_size,
+    ]
+    orders = [
+        pool[
+            torch.randperm(
+                len(pool),
+                generator=generator,
+            )
+        ]
+        for pool in pools
+    ]
+    cursors = [0, 0]
+
+    for _ in range(max_steps):
+        batch_parts = []
+
+        for pool_number, requested_count in enumerate(
+            requested_counts
+        ):
+            pool = pools[pool_number]
+            remaining_count = requested_count
+            selected_parts = []
+
+            while remaining_count > 0:
+                order = orders[pool_number]
+                cursor = cursors[pool_number]
+                available_count = len(order) - cursor
+
+                if available_count == 0:
+                    order = pool[
+                        torch.randperm(
+                            len(pool),
+                            generator=generator,
+                        )
+                    ]
+                    orders[pool_number] = order
+                    cursors[pool_number] = 0
+                    cursor = 0
+                    available_count = len(order)
+
+                take_count = min(
+                    remaining_count,
+                    available_count,
+                )
+                selected_parts.append(
+                    order[cursor:cursor + take_count]
+                )
+                cursors[pool_number] += take_count
+                remaining_count -= take_count
+
+            batch_parts.append(torch.cat(selected_parts))
+
+        batch_indices = torch.cat(batch_parts)
+        within_batch_order = torch.randperm(
+            len(batch_indices),
+            generator=generator,
+        )
+        yield batch_indices[within_batch_order]
+
+
 def gradient_ascent_unlearning(
     model,
     X_forget,
@@ -152,6 +261,7 @@ def repair_on_retain(
     max_grad_norm=1.0,
     random_seed=42,
     ranking_weight=0.0,
+    positive_user_fraction=None,
 ):
     X_retain = np.asarray(X_retain, dtype=np.float32)
     y_retain = np.asarray(y_retain, dtype=np.float32)
@@ -184,6 +294,31 @@ def repair_on_retain(
             "ranking_weight must be greater than or equal to zero."
         )
 
+    if positive_user_fraction is not None:
+        if batch_size < 2:
+            raise ValueError(
+                "batch_size must be at least two for stratified sampling."
+            )
+
+        if isinstance(positive_user_fraction, bool):
+            raise TypeError(
+                "positive_user_fraction must be a number or None."
+            )
+
+        try:
+            positive_user_fraction = float(
+                positive_user_fraction
+            )
+        except (TypeError, ValueError):
+            raise TypeError(
+                "positive_user_fraction must be a number or None."
+            )
+
+        if not 0.0 < positive_user_fraction < 1.0:
+            raise ValueError(
+                "positive_user_fraction must be between zero and one."
+            )
+
     pos_weights = torch.as_tensor(
         pos_weights,
         dtype=torch.float32,
@@ -201,20 +336,83 @@ def repair_on_retain(
     X_tensor = torch.from_numpy(X_retain)
     y_tensor = torch.from_numpy(y_retain)
 
-    retain_dataset = TensorDataset(
-        X_tensor,
-        y_tensor,
-    )
-
     generator = torch.Generator()
     generator.manual_seed(random_seed)
 
-    retain_loader = DataLoader(
-        retain_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        generator=generator,
+    positive_user_mask = torch.any(
+        y_tensor > 0.5,
+        dim=1,
     )
+    positive_indices = torch.nonzero(
+        positive_user_mask,
+        as_tuple=False,
+    ).flatten()
+    zero_positive_indices = torch.nonzero(
+        ~positive_user_mask,
+        as_tuple=False,
+    ).flatten()
+
+    natural_positive_user_fraction = (
+        len(positive_indices) / len(y_tensor)
+    )
+
+    positive_importance_weight = 1.0
+    zero_positive_importance_weight = 1.0
+
+    if positive_user_fraction is None:
+        retain_dataset = TensorDataset(
+            X_tensor,
+            y_tensor,
+        )
+        retain_loader = DataLoader(
+            retain_dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            generator=generator,
+        )
+        batch_iterator = (
+            (X_batch, y_batch, None)
+            for X_batch, y_batch in retain_loader
+        )
+    else:
+        positive_batch_size = int(
+            round(batch_size * positive_user_fraction)
+        )
+        positive_batch_size = max(
+            1,
+            min(positive_batch_size, batch_size - 1),
+        )
+        sampled_positive_user_fraction = (
+            positive_batch_size / batch_size
+        )
+        positive_importance_weight = (
+            natural_positive_user_fraction
+            / sampled_positive_user_fraction
+        )
+        zero_positive_importance_weight = (
+            (1.0 - natural_positive_user_fraction)
+            / (1.0 - sampled_positive_user_fraction)
+        )
+        index_iterator = stratified_repair_batch_indices(
+            positive_indices=positive_indices,
+            zero_positive_indices=zero_positive_indices,
+            batch_size=batch_size,
+            positive_user_fraction=positive_user_fraction,
+            max_steps=max_steps,
+            generator=generator,
+        )
+        batch_iterator = (
+            (
+                X_tensor[batch_indices],
+                y_tensor[batch_indices],
+                torch.where(
+                    positive_user_mask[batch_indices],
+                    positive_importance_weight,
+                    zero_positive_importance_weight,
+                ),
+            )
+            for batch_indices in index_iterator
+        )
 
     model = model.to(device)
     model.train()
@@ -237,17 +435,50 @@ def repair_on_retain(
     total_loss_sum = 0.0
     samples_processed = 0
 
-    for X_batch, y_batch in retain_loader:
+    positive_users_processed = 0
+    zero_positive_users_processed = 0
+
+    for X_batch, y_batch, sampling_weights in batch_iterator:
         if steps_completed >= max_steps:
             break
 
         X_batch = X_batch.to(device)
         y_batch = y_batch.to(device)
 
+        batch_positive_user_mask = torch.any(
+            y_batch > 0.5,
+            dim=1,
+        )
+        positive_users_processed += int(
+            batch_positive_user_mask.sum().detach().cpu()
+        )
+        zero_positive_users_processed += int(
+            (~batch_positive_user_mask).sum().detach().cpu()
+        )
+
         optimizer.zero_grad(set_to_none=True)
 
         logits = model(X_batch)
-        weighted_bce_loss = loss_function(logits, y_batch)
+
+        if sampling_weights is None:
+            weighted_bce_loss = loss_function(
+                logits,
+                y_batch,
+            )
+        else:
+            sampling_weights = sampling_weights.to(device)
+            bce_loss_per_element = (
+                torch.nn.functional.binary_cross_entropy_with_logits(
+                    logits,
+                    y_batch,
+                    pos_weight=pos_weights,
+                    reduction="none",
+                )
+            )
+            bce_loss_per_user = bce_loss_per_element.mean(dim=1)
+            weighted_bce_loss = (
+                bce_loss_per_user * sampling_weights
+            ).mean()
 
         pairwise_ranking_loss = torch.zeros(
             (),
@@ -340,4 +571,21 @@ def repair_on_retain(
         "batch_size": batch_size,
         "max_grad_norm": max_grad_norm,
         "ranking_weight": ranking_weight,
+        "positive_user_fraction": positive_user_fraction,
+        "natural_positive_user_fraction": (
+            natural_positive_user_fraction
+        ),
+        "sampled_positive_user_fraction": (
+            positive_users_processed / samples_processed
+        ),
+        "positive_users_processed": positive_users_processed,
+        "zero_positive_users_processed": (
+            zero_positive_users_processed
+        ),
+        "positive_importance_weight": (
+            positive_importance_weight
+        ),
+        "zero_positive_importance_weight": (
+            zero_positive_importance_weight
+        ),
     }

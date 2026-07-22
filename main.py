@@ -26,7 +26,7 @@ random_seed = 42
 validation_fraction = 0.10
 id_col = "user_id"
 
-submission_folder_name = "Quaranta-ottantotto_V10"
+submission_folder_name = "Quaranta-ottantotto_V12"
 submission_dir = Path("submissions") / submission_folder_name
 
 submission_dir.mkdir(
@@ -507,7 +507,7 @@ if utility_preserved:
 else:
     print("\nUtility check: FAILED")
 
-print("\n--- Ranking-aware retain repair ---")
+print("\n--- Positive-user-aware ranking repair ---")
 
 if device.type == "cuda":
     torch.cuda.synchronize()
@@ -526,6 +526,7 @@ repair_result = ga.repair_on_retain(
     max_grad_norm=1.0,
     random_seed=random_seed,
     ranking_weight=9.0,
+    positive_user_fraction=0.35,
 )
 
 if device.type == "cuda":
@@ -561,6 +562,24 @@ print(
 print(
     "Repair ranking weight: "
     f"{repair_result['ranking_weight']:.2f}"
+)
+print(
+    "Natural positive-user fraction: "
+    f"{repair_result['natural_positive_user_fraction']:.4f}"
+)
+print(
+    "Sampled positive-user fraction: "
+    f"{repair_result['sampled_positive_user_fraction']:.4f}"
+)
+print(
+    "Positive / zero-positive users processed: "
+    f"{repair_result['positive_users_processed']} / "
+    f"{repair_result['zero_positive_users_processed']}"
+)
+print(
+    "BCE importance weights (positive / zero-positive): "
+    f"{repair_result['positive_importance_weight']:.4f} / "
+    f"{repair_result['zero_positive_importance_weight']:.4f}"
 )
 print(
     f"Repair execution time: {repair_time_seconds:.3f} seconds"

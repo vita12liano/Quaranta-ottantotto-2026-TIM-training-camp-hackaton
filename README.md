@@ -17,7 +17,6 @@ The data is logically divided into:
 - **forget set**: users whose influence must be removed;
 - **retain set**: users available for the repair stage;
 - **validation set**: a subset of the retain set used exclusively to evaluate utility;
-- **hidden test set**: data unavailable during development.
 
 The solution does not perform full retraining after excluding the forget users. Every experiment starts from the original pretrained weights and applies only a short unlearning and repair procedure.
 
@@ -42,19 +41,6 @@ The solution does not perform full retraining after excluding the forget users. 
 ```
 
 The `submissions/` directory is generated locally by `main.py` and is excluded from Git.
-
-## Model
-
-The model is a multilayer perceptron defined in `utils/model.py`. The architecture stored in the pretrained artifact is:
-
-```text
-Input: 381 features
-Hidden layer 1: 85 units + BatchNorm + ReLU
-Hidden layer 2: 111 units + BatchNorm + ReLU
-Output: 28 multi-label logits
-```
-
-Probabilities are obtained by applying a sigmoid function to the 28 logits. BatchNorm running statistics remain frozen during unlearning and repair, preventing the small update batches from altering the distribution learned by the original model.
 
 ## Selected pipeline
 
@@ -261,9 +247,3 @@ The pipeline automatically verifies:
 - preservation of BatchNorm buffers;
 - equivalence between in-memory predictions and predictions from the reloaded artifact;
 - presence of the original metadata in the final pickle.
-
-## Reproducibility and limitations
-
-The split, Gradient Ascent procedure, and repair sampler all use seed `42`. Execution time may vary slightly across CPUs, while batch composition and final weights remain deterministic within the same environment.
-
-The project implements approximate unlearning: it locally modifies a pretrained model without reconstructing the model that would result from complete retraining. Local metrics provide useful proxies, but evaluation on held-out data remains necessary to measure actual generalization.

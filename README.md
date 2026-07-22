@@ -1,16 +1,13 @@
-# -----------------------------------------
-# TIM Training Camp
-# July 20th, 2026 - July 22nd, 2026
-# 
-# Group Name: Quaranta-ottantotto
+# TIM Training Camp: Hackaton
+## July 20th, 2026 - July 22nd, 2026
+### Group Name: Quaranta-ottantotto
 # Group Members:
-# - Barberio Vitaliano (1992511)
-# - Bincoletto Giacomo (2253342)
-# - Cuomo Ferdinando (2236364)
-#
-# Sapienza University of Rome
-# M.Sc. in Data Science - A.Y. 2025/2026
-# -----------------------------------------
+- Barberio Vitaliano (1992511)
+- Bincoletto Giacomo (2253342)
+- Cuomo Ferdinando (2236364)
+Sapienza University of Rome
+M.Sc. in Data Science - A.Y. 2025/2026
+
 This repository contains the work developed by team **Quaranta-ottantotto** on a machine-unlearning problem for a multi-label classifier. The starting point is a pretrained PyTorch model. The objective is to remove the influence of a specific set of users without retraining the model from scratch and without excessively degrading prediction quality for the users that must be retained.
 
 The stable version on `main` corresponds to **V13**, which achieved the best results among the tested solutions.
